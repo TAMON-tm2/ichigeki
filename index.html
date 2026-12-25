@@ -50,7 +50,7 @@
   <div id="stage"><canvas id="cv" aria-label="ゲーム画面"></canvas></div>
   <div id="help">
     <b>長押しでためて、離して発射</b>／押す高さで角度が変わるよ（上ほど上向き）<br>
-    <b>MAXで貫通して2体まで</b>当たる<br>
+    <b>MAXで貫通して2体まで</b>当たる（1発で倒した2体目は得点2倍、3体目は3倍…）<br>
     <b>ピンチ中</b>（赤い線を越えられたら）はチャージ2倍速＋MAX弾が貫通無制限＆爆風
   </div>
   <div class="row"><button id="restart" type="button">リスタート</button><button id="snd" type="button">🔊 音あり</button></div>
@@ -64,7 +64,7 @@
       <li>ダメージ表示：数字が浮かぶ</li>
       <li>コンボ表示：続けて当てると数が増える</li>
       <li>ヒットフラッシュ：当たった敵が白く光る</li>
-      <li>チャージ攻撃：MAXで威力アップ＆貫通して2体まで</li>
+      <li>チャージ攻撃：MAXで威力アップ＆貫通して2体まで（1発で何体も貫通すると得点が倍々に上がり、画面も光る）</li>
       <li>コインの吸い込み：コインがカウンタへ飛んでいき、数字が跳ねる</li>
       <li>残像：弾に光の尾が付く</li>
       <li>無敵時間の点滅：ダメージ後しばらく点滅し、続けてダメージを受けない</li>
@@ -74,7 +74,7 @@
       <li>レベルアップ演出：光の柱と「LEVEL UP」</li>
     </ol>
   </details>
-  <footer>一撃必殺 v1.0</footer>
+  <footer>一撃必殺 v1.1</footer>
 </main>
 <script>
 'use strict';
@@ -104,7 +104,7 @@ function newState() {
     enemies: [], bullets: [], parts: [], texts: [], flyCoins: [], blasts: [], dusts: [],
     wave: null, charging: false, charge: 0, angle: 30, maxShown: false,
     squash: 0, recoil: 0, recoilV: 0,
-    hitstop: 0, slow: 0, shake: 0, combo: 0, comboT: 0, comboPop: 0,
+    hitstop: 0, slow: 0, shake: 0, combo: 0, comboT: 0, comboPop: 0, flash: 0, rings: [], rays: [], banner: null,
     pinch: false, pinchT: 0, levelT: 0, nextId: 1, t: 0,
   };
 }
@@ -140,7 +140,8 @@ const SFX = {
   fireMax: () => { noise(0.3, 0.3, 2400); tone(880, 0.25, 'square', 0.07, 0, 1760); tone(440, 0.3, 'sawtooth', 0.05, 0.02, 110); },
   max: () => tone(1320, 0.08, 'square', 0.05),
   hit: () => { tone(520, 0.06, 'square', 0.06); noise(0.05, 0.08, 3000); },
-  pierce: () => { tone(1760, 0.12, 'triangle', 0.1, 0, 2640); tone(990, 0.15, 'square', 0.05, 0.03); },
+  pierce: (n = 2) => { const k = 1 + 0.15 * (n - 2); tone(1760 * k, 0.14, 'triangle', 0.11, 0, 2640 * k); tone(990 * k, 0.16, 'square', 0.05, 0.03); noise(0.2, 0.18, 4000); },
+  combo: (n) => [0, 4, 7, 12, 16].slice(0, Math.min(5, n + 1)).forEach((st, i) => tone(523 * Math.pow(2, st / 12), 0.16, 'square', 0.07, i * 0.07)),
   kill: () => { tone(330, 0.12, 'square', 0.07, 0, 90); noise(0.15, 0.15, 1500); },
   blast: () => { noise(0.45, 0.35, 700); tone(90, 0.4, 'sawtooth', 0.08, 0, 40); },
   coin: () => tone(1568 + Math.random() * 200, 0.06, 'square', 0.035),
@@ -230,19 +231,24 @@ function burst(x, y, color, n, sp = 200, size = 4) {
 }
 function hitstop(t) { S.hitstop = Math.max(S.hitstop, t); }
 
-function damage(e, d, why) {
+function damage(e, d, why, b) {
   if (e.hp <= 0) return;
   e.hp -= d; e.flash = 0.12; e.squash = 1;
   addText(e.x + (Math.random() * 16 - 8), e.y - e.T.r - 14, String(d), why === 'blast' ? '#ffb36b' : '#fff', 16 + d * 2, 0.7);
   burst(e.x, e.y, e.T.color === '#22242c' ? '#9aa0b8' : e.T.color, 6 + d * 2, 180);
   S.combo++; S.comboT = 1.6; S.comboPop = 1;
   log.push({ ev: 'hit', id: e.id, type: e.type, d, why, hpLeft: Math.max(0, e.hp) });
-  if (e.hp <= 0) kill(e); else { SFX.hit(); hitstop(why === 'max' ? 0.08 : 0.045); }
+  if (e.hp <= 0) kill(e, b); else { SFX.hit(); hitstop(why === 'max' ? 0.08 : 0.045); }
 }
-function kill(e) {
-  S.score += e.T.score;
-  log.push({ ev: 'kill', id: e.id, type: e.type, score: e.T.score });
-  addText(e.x, e.y - e.T.r - 30, `+${e.T.score}`, e.type === 'gold' ? '#ffe066' : e.type === 'big' ? '#ff8a7a' : e.type === 'small' ? '#c9a6ff' : '#e6e8f0', e.type === 'gold' ? 30 : e.type === 'big' ? 26 : e.type === 'small' ? 16 : 20, 1.0, -40);
+function kill(e, b) {
+  // 連続貫通コンボ：MAX弾1発で倒した順に、1体目は1倍・2体目は2倍・3体目は3倍…（爆風で倒した敵も数える）
+  if (b && b.max) b.chain = (b.chain || 0) + 1;
+  const k = b && b.max ? b.chain : 1, pts = e.T.score * k;
+  S.score += pts;
+  if (b) { b.bonus = (b.bonus || 0) + pts - e.T.score; b.kills = (b.kills || 0) + 1; }
+  log.push({ ev: 'kill', id: e.id, type: e.type, score: pts, mult: k });
+  if (k >= 2) { addText(e.x, e.y - e.T.r - 58, `×${k}`, chainColor(k), 22 + Math.min(30, k * 5), 1.1, -30); S.rings.push({ x: e.x, y: e.y, t: 0, n: k, color: chainColor(k) }); S.flash = Math.max(S.flash, Math.min(0.6, 0.15 + k * 0.07)); }
+  addText(e.x, e.y - e.T.r - 30, `+${pts}`, e.type === 'gold' ? '#ffe066' : e.type === 'big' ? '#ff8a7a' : e.type === 'small' ? '#c9a6ff' : '#e6e8f0', e.type === 'gold' ? 30 : e.type === 'big' ? 26 : e.type === 'small' ? 16 : 20, 1.0, -40);
   burst(e.x, e.y, e.T.color === '#22242c' ? '#cfd3e6' : e.T.color, 18 + e.T.r, 300, 5);
   burst(e.x, e.y, '#fff', 8, 200, 3);
   for (let i = 0; i < e.T.coin; i++) S.flyCoins.push({ x: e.x, y: e.y, sx: e.x, sy: e.y, t: -i * 0.05, dur: 0.55 + Math.random() * 0.2, ox: (Math.random() - 0.5) * 120, oy: -60 - Math.random() * 80 });
@@ -255,12 +261,33 @@ function kill(e) {
     log.push({ ev: 'waveclear', level: S.level });
   }
 }
-function blast(x, y, except) {
+// ===== 連続貫通コンボの演出 =====
+function chainColor(n) { return `hsl(${(n * 47 + 40) % 360}, 100%, 65%)`; }
+function pierceFx(b) {
+  const n = b.nHit;
+  addText(b.x, b.y - 34, `貫通 ×${n}!`, chainColor(n), Math.min(64, 22 + n * 7), 0.9, -60);
+  S.flash = Math.max(S.flash, Math.min(0.7, 0.25 + n * 0.1));          // 画面が白く光る
+  S.rings.push({ x: b.x, y: b.y, t: 0, n, color: chainColor(n) });    // 衝撃波の輪
+  S.rays.push({ x: b.x, y: b.y, t: 0, n });                           // 放射状の光線
+  burst(b.x, b.y, '#fff', 14 + n * 4, 320 + n * 30, 4); burst(b.x, b.y, chainColor(n), 10 + n * 4, 380, 5);
+  shake(8 + n * 3); hitstop(Math.min(0.16, 0.06 + n * 0.02));
+  b.r = Math.min(16, b.r + 1.5);                                        // 貫通するほど弾が大きく光る
+  SFX.pierce(n);
+}
+function comboBanner(b) {
+  const n = b.chain;
+  S.banner = { t: 0, n, text: `${n}連続貫通コンボ！`, sub: b.bonus ? `ボーナス +${b.bonus}` : '' };
+  for (let i = 0; i < 4 + n; i++) burst(W / 2 + (Math.random() - 0.5) * 300, 130 + (Math.random() - 0.5) * 60, chainColor(i + n), 10, 260, 4);   // 紙吹雪
+  S.flash = Math.max(S.flash, 0.4); shake(10 + n * 2);
+  SFX.combo(n);
+  log.push({ ev: 'chain', n, bonus: b.bonus || 0 });
+}
+function blast(x, y, except, b) {
   S.blasts.push({ x, y, t: 0 });
   burst(x, y, '#ffb36b', 30, 360, 6); burst(x, y, '#fff', 12, 240, 4);
   SFX.blast(); shake(12); hitstop(0.06);
   log.push({ ev: 'blast' });
-  for (const e of S.enemies) if (e.hp > 0 && !except.has(e.id) && Math.hypot(e.x - x, e.y - y) < BLAST_R + e.T.r) damage(e, BLAST_DMG, 'blast');
+  for (const e of S.enemies) if (e.hp > 0 && !except.has(e.id) && Math.hypot(e.x - x, e.y - y) < BLAST_R + e.T.r) damage(e, BLAST_DMG, 'blast', b);
 }
 
 // ===== 更新 =====
@@ -318,19 +345,19 @@ function update(rdt, rawDt = rdt) {
       if (b.dead || e.hp <= 0 || b.hits.has(e.id)) continue;           // 同じ敵に二重に当てない
       if (Math.hypot(e.x - b.x, e.y - b.y) < e.T.r + b.r) {
         b.hits.add(e.id); b.nHit++;
-        if (b.max && b.nHit >= 2) { addText(b.x, b.y - 30, '貫通！', '#fff', 24, 0.7); SFX.pierce(); burst(b.x, b.y, '#fff', 14, 320, 4); }
-        damage(e, b.dmg, b.max ? 'max' : 'shot');
-        if (b.pinch) blast(b.x, b.y, b.hits);
+        if (b.max && b.nHit >= 2) pierceFx(b);
+        damage(e, b.dmg, b.max ? 'max' : 'shot', b);
+        if (b.pinch) blast(b.x, b.y, b.hits, b);
         if (b.nHit >= b.pierce) { b.dead = true; break; }
       }
     }
     if (!b.dead && b.y + b.r >= GROUND) {
       b.dead = true;
-      if (b.pinch) blast(b.x, GROUND - 4, b.hits);
+      if (b.pinch) blast(b.x, GROUND - 4, b.hits, b);
       else { burst(b.x, GROUND - 2, '#8a7a5c', 8, 120, 3); }
     }
     if (b.x > W + 40 || b.x < -40) b.dead = true;
-    if (b.dead) log.push({ ev: 'bulletEnd', max: b.max, pinch: b.pinch, nHit: b.nHit });
+    if (b.dead) { log.push({ ev: 'bulletEnd', max: b.max, pinch: b.pinch, nHit: b.nHit, bonus: b.bonus || 0 }); if (b.max && (b.chain || 0) >= 2) comboBanner(b); }
   }
   S.bullets = S.bullets.filter((b) => !b.dead);
 
@@ -348,6 +375,10 @@ function update(rdt, rawDt = rdt) {
   S.texts = S.texts.filter((t) => t.t < t.life);
   for (const b of S.blasts) b.t += dt;
   S.blasts = S.blasts.filter((b) => b.t < 0.45);
+  S.flash = Math.max(0, S.flash - rdt * 2.5);
+  for (const r of S.rings) r.t += rdt; S.rings = S.rings.filter((r) => r.t < 0.5);
+  for (const r of S.rays) r.t += rdt; S.rays = S.rays.filter((r) => r.t < 0.35);
+  if (S.banner && (S.banner.t += rdt) > 1.8) S.banner = null;
   // コインの吸い込み（右上のカウンタへ）
   for (const c of S.flyCoins) {
     c.t += rdt; if (c.t < 0) continue;
@@ -475,6 +506,11 @@ function draw() {
   // 文字
   for (const t of S.texts) { const k = t.t / t.life, pop = t.t < 0.1 ? 0.6 + t.t * 4 : 1; ctx.globalAlpha = k > 0.7 ? (1 - k) / 0.3 : 1; text(t.text, t.x, t.y, t.size * pop, t.color); }
   ctx.globalAlpha = 1;
+  // 連続貫通：衝撃波の輪と放射状の光線
+  for (const r of S.rings) { const k = r.t / 0.5; ctx.globalAlpha = 1 - k; ctx.strokeStyle = r.color; ctx.lineWidth = 6 * (1 - k) + 1; ctx.beginPath(); ctx.arc(r.x, r.y, 20 + k * (90 + r.n * 25), 0, Math.PI * 2); ctx.stroke(); }
+  for (const r of S.rays) { const k = r.t / 0.35, m = 10 + r.n * 2; ctx.globalAlpha = 1 - k; ctx.strokeStyle = '#fff'; ctx.lineWidth = 3;
+    for (let i = 0; i < m; i++) { const a = i / m * Math.PI * 2 + r.n, r0 = 15 + k * 40, r1 = r0 + 40 + r.n * 12; ctx.beginPath(); ctx.moveTo(r.x + Math.cos(a) * r0, r.y + Math.sin(a) * r0); ctx.lineTo(r.x + Math.cos(a) * r1, r.y + Math.sin(a) * r1); ctx.stroke(); } }
+  ctx.globalAlpha = 1;
   // コンボ
   if (S.combo >= 2) text(`${S.combo} COMBO!`, W / 2, 40, 26 + S.comboPop * 10, S.combo >= 5 ? '#ff9a3c' : '#fff');
   // ピンチ表示
@@ -490,6 +526,16 @@ function draw() {
   text(ch >= 1 ? 'MAX!' : 'CHARGE', gx + gw + 44, gy + 7, ch >= 1 ? 22 : 13, ch >= 1 ? '#fff' : '#c9ccda');
   if (S.charging && ch >= 1) text('MAX', CANNON.x + 10, CANNON.y - 62 + Math.sin(S.t * 20) * 2, 22, '#fff');
   if (S.charging) text(`${Math.round(S.angle)}°`, CANNON.x + 70, CANNON.y - 30, 13, '#c9ccda');
+  // 連続貫通コンボの大見出し
+  if (S.banner) {
+    const bn = S.banner, pop = bn.t < 0.15 ? 0.4 + bn.t * 4 : 1 + Math.sin(bn.t * 20) * 0.03 * Math.max(0, 1 - bn.t);
+    ctx.globalAlpha = bn.t > 1.4 ? (1.8 - bn.t) / 0.4 : 1;
+    text(bn.text, W / 2, 140, Math.min(60, 34 + bn.n * 5) * pop, chainColor(Math.floor(S.t * 12)), '#000');
+    if (bn.sub) text(bn.sub, W / 2, 190, 26 * pop, '#ffe066', '#000');
+    ctx.globalAlpha = 1;
+  }
+  // 画面の白い光
+  if (S.flash > 0) { ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.fillStyle = `rgba(255,255,255,${S.flash * 0.6})`; ctx.fillRect(0, 0, W, H); }
   // ゲームオーバー
   if (S.state === 'over') {
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
