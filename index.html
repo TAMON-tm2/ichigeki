@@ -35,6 +35,16 @@
   details { margin-top: 14px; background: #1d2030; border-radius: 10px; padding: 8px 12px; font-size: 13px; color: #c9ccda; }
   summary { cursor: pointer; font-weight: 800; color: #fff; }
   details ol { margin: 6px 0 2px; padding-left: 1.6em; line-height: 1.7; }
+  #result { margin: 8px 0 0; background: #1d2030; border-radius: 10px; padding: 10px 12px; font-size: 13px; color: #c9ccda; line-height: 1.6; overflow-wrap: anywhere; }
+  #result .rhead { color: #a9adc1; font-size: 12px; font-weight: 800; }
+  #result .rscore { font-size: 15px; font-weight: 800; color: #fff; font-variant-numeric: tabular-nums; }
+  #rtype { font-size: 22px; font-weight: 900; color: #ffd84a; letter-spacing: .04em; margin-top: 2px; }
+  #rdesc { color: #fff; font-weight: 800; }
+  #rev { display: flex; flex-wrap: wrap; gap: 4px 6px; margin: 6px 0 4px; }
+  #rev span { background: #2b2e3d; color: #fff; border-radius: 6px; padding: 1px 8px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  #rall { font-size: 11px; color: #8d92a8; }
+  #share { display: inline-block; margin-top: 8px; text-decoration: none; font-weight: 800; border-radius: 10px; padding: 10px 18px; font-size: 15px; background: #f2f2f5; color: #10131c; box-shadow: 0 3px 0 #7f849b; }
+  #share:active { transform: translateY(2px); box-shadow: 0 1px 0 #7f849b; }
   footer { margin-top: 14px; font-size: 12px; color: #7f849b; text-align: center; }
 </style>
 </head>
@@ -48,10 +58,20 @@
     <div id="coinbox"><span class="c"></span><span class="v" id="coins">0</span></div>
   </div>
   <div id="stage"><canvas id="cv" aria-label="ゲーム画面"></canvas></div>
+  <div id="result" hidden aria-live="polite">
+    <div class="rhead">あなたの性格診断（このプレイの記録から）</div>
+    <div class="rscore" id="rscore"></div>
+    <div id="rtype"></div>
+    <div id="rdesc"></div>
+    <div id="rev"></div>
+    <div id="rall"></div>
+    <a id="share" href="#" target="_blank" rel="noopener">結果をXでシェア</a>
+  </div>
   <div id="help">
     <b>長押しでためて、離して発射</b>／押す高さで角度が変わるよ（上ほど上向き）<br>
     <b>MAXで貫通して2体まで</b>当たる（1発で倒した2体目は得点2倍、3体目は3倍…）<br>
-    <b>ピンチ中</b>（赤い線を越えられたら）はチャージ2倍速＋MAX弾が貫通無制限＆爆風
+    <b>ピンチ中</b>（赤い線を越えられたら）はチャージ2倍速＋MAX弾が貫通無制限＆爆風<br>
+    ゲームオーバーになると、<b>遊び方の記録から性格を診断</b>するよ（根拠の数字つき）
   </div>
   <div class="row"><button id="restart" type="button">リスタート</button><button id="snd" type="button">🔊 音あり</button></div>
   <details>
@@ -74,7 +94,7 @@
       <li>レベルアップ演出：光の柱と「LEVEL UP」</li>
     </ol>
   </details>
-  <footer>一撃必殺 v1.2</footer>
+  <footer>一撃必殺 v1.3</footer>
 </main>
 <script>
 'use strict';
@@ -94,6 +114,23 @@ const TYPES = {
   big:    { name: '大',   r: 29, hp: 8, speed: 33, bounce: 240, score: 250, coin: 4,  touch: 2, color: '#d8392b', weight: 8 },
   gold:   { name: '金',   r: 16, hp: 4, speed: 64, bounce: 320, score: 500, coin: 10, touch: 1, color: '#f5c400', weight: 4 },
 };
+// ===== 性格診断のしきい値（上から順に判定し、最初に当てはまったタイプに決める） =====
+const GAME_URL = 'https://tamon-tm2.github.io/ichigeki/';
+const DX = {
+  MIN_SHOTS: 5,            // 発射がこれ未満なら「まだまだこれから型」
+  PINCH_KILLS: 5,          // ① ピンチに強い型：ピンチ中の撃破がこれ以上
+  PINCH_SHARE: 0.35,       //    かつ 撃破のうちピンチ中の割合がこれ以上
+  MAX_RATE: 0.6,           // ② 一撃必殺型：MAX率がこれ以上
+  PIERCES: 3,              //    かつ 貫通の合計回数がこれ以上
+  SNIPE_ACC: 0.75,         // ③ 慎重な狙撃手型：命中率がこれ以上
+  SNIPE_PER_MIN: 20,       //    かつ 1分あたりの発射がこれ以下
+  RAPID_QUICK: 0.7,        // ④ 速射型：ため切らずに撃った割合がこれ以上
+  RAPID_PER_MIN: 40,       //    かつ 1分あたりの発射がこれ以上
+  COINS: 40,               // ⑤ コイン収集家型：コインがこれ以上
+  COIN_PER_KILL: 3,        //    かつ 1体あたりのコインがこれ以上（金・大きい敵をよく倒す）
+  LEVEL: 4,                // ⑥ 粘り強い型：到達レベルがこれ以上
+  SURVIVE_SEC: 120,        //    または 生存時間（秒）がこれ以上
+};
 
 // ===== 状態 =====
 let S;
@@ -106,6 +143,8 @@ function newState() {
     squash: 0, recoil: 0, recoilV: 0,
     hitstop: 0, slow: 0, shake: 0, shakeY: 0, edge: 0, muz: null, gath: [], gAcc: 0, combo: 0, comboT: 0, comboPop: 0, flash: 0, rings: [], rays: [], banner: null,
     pinch: false, pinchT: 0, levelT: 0, nextId: 1, t: 0,
+    // 診断用の記録（画面には出さない）
+    st: { shots: 0, max: 0, quick: 0, hitShots: 0, pierces: 0, maxPierce: 0, pinches: 0, pinchKills: 0, kills: 0 },
   };
 }
 window.__ig = { get S() { return S; }, log, TYPES, W, H, GROUND, CANNON, DANGER_X };
@@ -221,6 +260,7 @@ function fire() {
   const b = { x: m.x, y: m.y, vx: Math.cos(m.a) * speed, vy: -Math.sin(m.a) * speed, r: isMax ? 10 : 4 + c * 3, dmg, max: isMax, pinch,
               pierce: pinch ? Infinity : isMax ? MAX_PIERCE : 1, hits: new Set(), nHit: 0, trail: [] };
   S.bullets.push(b);
+  S.st.shots++; if (isMax) S.st.max++; else S.st.quick++;
   log.push({ ev: 'fire', charge: +c.toFixed(2), max: isMax, pinch, dmg, angle: +S.angle.toFixed(1) });
   // 反動（後ろへ下がって伸びる）・マズルフラッシュ・土煙・揺れ・音
   S.recoil = 1; S.squash = 0; S.gath = [];
@@ -252,6 +292,7 @@ function hitstop(t) { S.hitstop = Math.max(S.hitstop, t); }
 function damage(e, d, why, b) {
   if (e.hp <= 0) return;
   e.hp -= d; e.flash = 0.1; e.sqT = 0;
+  if (b && !b.hitAny) { b.hitAny = true; S.st.hitShots++; }
   e.kb = Math.max(e.kb || 0, why === 'max' ? 26 : why === 'blast' ? 18 : 8 + d * 3);            // 後ろへノックバック（見た目だけ）
   addText(e.x + (Math.random() * 16 - 8), e.y - e.T.r - 14, String(d), why === 'blast' ? '#ffb36b' : '#fff', 24 + d * 3, 0.75);
   burst(e.x, e.y, PAL[e.type], 20 + d * 3, 260, 5);
@@ -264,6 +305,7 @@ function kill(e, b) {
   if (b && b.max) b.chain = (b.chain || 0) + 1;
   const k = b && b.max ? b.chain : 1, pts = e.T.score * k;
   S.score += pts;
+  S.st.kills++; if (S.pinch) S.st.pinchKills++;
   if (b) { b.bonus = (b.bonus || 0) + pts - e.T.score; b.kills = (b.kills || 0) + 1; }
   log.push({ ev: 'kill', id: e.id, type: e.type, score: pts, mult: k });
   if (k >= 2) {
@@ -294,6 +336,7 @@ function kill(e, b) {
 function chainColor(n) { return `hsl(${(n * 47 + 40) % 360}, 100%, 65%)`; }
 function pierceFx(b, e) {
   const n = b.nHit;
+  S.st.pierces++; S.st.maxPierce = Math.max(S.st.maxPierce, n);
   // 倒しきれない敵を貫通したときだけ、ここで「○体貫通！」（倒したときは撃破の見出しにまとめる）
   if (e.hp > b.dmg && !b.pinch) { S.texts = S.texts.filter((t) => t.tag !== 'chain'); S.texts.push({ x: W / 2, y: 236, text: `${n}体貫通！`, color: chainColor(n), size: Math.min(56, 28 + n * 5), life: 0.95, t: 0, vy: -30, tag: 'chain' }); }
   S.flash = Math.max(S.flash, Math.min(0.6, 0.3 + n * 0.08));          // 画面が白く光る
@@ -375,7 +418,7 @@ function update(rdt, rawDt = rdt) {
   S.enemies = S.enemies.filter((e) => e.hp > 0);
   // ピンチ判定（敵が危険ラインを越えた）
   const pinch = S.state !== 'over' && S.enemies.some((e) => e.x - e.T.r < DANGER_X);
-  if (pinch && !S.pinch) { SFX.pinch(); log.push({ ev: 'pinch', on: true }); }
+  if (pinch && !S.pinch) { SFX.pinch(); S.st.pinches++; log.push({ ev: 'pinch', on: true }); }
   if (!pinch && S.pinch) log.push({ ev: 'pinch', on: false });
   S.pinch = pinch; S.pinchT += rdt;
 
@@ -457,6 +500,49 @@ function levelUp() {
 function gameOver() {
   S.state = 'over'; S.charging = false; SFX.over(); shake(30, 22);
   log.push({ ev: 'gameover', score: S.score, level: S.level });
+  showResult();
+}
+
+// ===== 性格診断 =====
+function diagnose() {
+  const st = S.st, sec = S.t, min = Math.max(sec, 1) / 60;
+  const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
+  const coins = S.coins + S.flyCoins.length;                       // 飛んでいる途中のコインも数える
+  const m = {
+    shots: st.shots, maxRate: pct(st.max, st.shots), acc: pct(st.hitShots, st.shots), quick: st.quick, quickRate: pct(st.quick, st.shots),
+    perMin: Math.round(st.shots / min), maxPierce: st.maxPierce, pierces: st.pierces, pinches: st.pinches, pinchKills: st.pinchKills,
+    kills: st.kills, pinchShare: pct(st.pinchKills, st.kills), coins, coinPerKill: st.kills ? coins / st.kills : 0, level: S.level, sec,
+  };
+  const time = sec >= 60 ? `${Math.floor(sec / 60)}分${String(Math.floor(sec % 60)).padStart(2, '0')}秒` : `${Math.floor(sec)}秒`;
+  m.time = time;
+  let r;
+  if (m.shots < DX.MIN_SHOTS) r = null;
+  else if (m.pinchKills >= DX.PINCH_KILLS && m.pinchShare >= DX.PINCH_SHARE * 100)
+    r = { name: 'ピンチに強い型', desc: '追い詰められるほど燃える', ev: [`ピンチ中の撃破 ${m.pinchKills}体`, `撃破の${m.pinchShare}%がピンチ中`, `ピンチ ${m.pinches}回`] };
+  else if (m.maxRate >= DX.MAX_RATE * 100 && m.pierces >= DX.PIERCES)
+    r = { name: '一撃必殺型', desc: 'ためて、まとめて仕留める', ev: [`MAX率 ${m.maxRate}%`, `最大${m.maxPierce}体貫通`, `貫通 合計${m.pierces}回`] };
+  else if (m.acc >= DX.SNIPE_ACC * 100 && m.perMin <= DX.SNIPE_PER_MIN)
+    r = { name: '慎重な狙撃手型', desc: '外さない', ev: [`命中率 ${m.acc}%`, `発射 ${m.shots}回`, `1分あたり ${m.perMin}発`] };
+  else if (m.quickRate >= DX.RAPID_QUICK * 100 && m.perMin >= DX.RAPID_PER_MIN)
+    r = { name: '速射型', desc: '考えるより撃つ', ev: [`ため切らず ${m.quick}回（${m.quickRate}%）`, `1分あたり ${m.perMin}発`, `発射 ${m.shots}回`] };
+  else if (m.coins >= DX.COINS && m.coinPerKill >= DX.COIN_PER_KILL)
+    r = { name: 'コイン収集家型', desc: '得点よりコイン', ev: [`コイン ${m.coins}枚`, `1体あたり ${m.coinPerKill.toFixed(1)}枚`] };
+  else if (m.level >= DX.LEVEL || sec >= DX.SURVIVE_SEC)
+    r = { name: '粘り強い型', desc: 'じわじわ生き残る', ev: [`LEVEL ${m.level}`, `生存 ${time}`] };
+  if (!r) r = { name: 'まだまだこれから型', desc: '伸びしろしかない', ev: [`発射 ${m.shots}回`, `命中率 ${m.acc}%`, `MAX率 ${m.maxRate}%`] };
+  r.m = m;
+  return r;
+}
+function showResult() {
+  const r = diagnose(), m = r.m;
+  $('rscore').textContent = `SCORE ${S.score}　LEVEL ${S.level}`;
+  $('rtype').textContent = r.name; $('rdesc').textContent = `「${r.desc}」`;
+  $('rev').replaceChildren(...r.ev.map((t) => { const s = document.createElement('span'); s.textContent = t; return s; }));
+  $('rall').textContent = `記録：発射${m.shots}回・命中率${m.acc}%・MAX率${m.maxRate}%・${m.maxPierce ? `最大${m.maxPierce}体貫通（計${m.pierces}回）` : '貫通なし'}・ピンチ${m.pinches}回（撃破${m.pinchKills}体）・コイン${m.coins}枚・LEVEL ${m.level}・生存${m.time}`;
+  const msg = `一撃必殺で${S.score}点、性格診断は『${r.name}』でした #一撃必殺 #ブラウザゲーム ${GAME_URL}`;
+  $('share').href = 'https://twitter.com/intent/tweet?text=' + encodeURIComponent(msg);
+  $('result').hidden = false;
+  try { $('result').scrollIntoView({ block: 'nearest' }); } catch (e) { /* なくても動く */ }
 }
 
 // ===== 描画 =====
@@ -667,7 +753,7 @@ function frame(now) {
   try { update(rdt, raw); draw(); } catch (e) { console.error(e); }
   requestAnimationFrame(frame);
 }
-function restart() { S = newState(); log.length = 0; hud(); startWave(); }
+function restart() { S = newState(); log.length = 0; $('result').hidden = true; hud(); startWave(); }
 $('restart').onclick = () => { ac(); restart(); };
 restart();
 requestAnimationFrame(frame);
